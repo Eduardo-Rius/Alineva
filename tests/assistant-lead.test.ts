@@ -26,6 +26,7 @@ const BASE_VALID_PAYLOAD = {
   interest: "Tecnología y automatización",
   needSummary: "Busca ordenar procesos comerciales y atención al cliente.",
   consentConfirmed: true,
+  companyConfirmed: true,
   isTextOnly: false,
 };
 
@@ -92,12 +93,14 @@ test("validateAssistantLeadPayload exige campos obligatorios y consentimiento ex
     interest: "",
     needSummary: "",
     consentConfirmed: false,
+    companyConfirmed: false,
     isTextOnly: true,
   });
   assert.equal(res.ok, false);
   assert.ok(res.errors.firstName);
   assert.ok(res.errors.lastName);
   assert.ok(res.errors.company);
+  assert.ok(res.errors.companyConfirmed);
   assert.ok(res.errors.interest);
   assert.ok(res.errors.needSummary);
   assert.ok(res.errors.consentConfirmed);
@@ -928,4 +931,129 @@ test("FIX-12-B 10: Consentimiento específico con string 'true' no es booleano e
   const client = new HubSpotClient();
   const { properties } = client.buildProperties(res.sanitizedData!);
   assert.equal("hs_whatsapp_phone_number" in properties, false);
+});
+
+// ==============================================================================
+// 6. CONFIRMACIÓN OBLIGATORIA DE EMPRESA (FIX-14: DEFENSE IN DEPTH)
+// ==============================================================================
+
+test("FIX-14 A: companyConfirmed === true acepta el lead y preserva acentos y caracteres especiales", () => {
+  const companyName = "Mewakuá Integraciones & Soluciones";
+  const res = validateAssistantLeadPayload({
+    ...BASE_VALID_PAYLOAD,
+    company: companyName,
+    companyConfirmed: true,
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.sanitizedData?.company, companyName);
+
+  const client = new HubSpotClient();
+  const { properties } = client.buildProperties(res.sanitizedData!);
+  assert.equal(properties.company, companyName);
+});
+
+test("FIX-14 B: companyConfirmed ausente rechaza el lead con COMPANY_NOT_CONFIRMED y previene llamada a HubSpot", () => {
+  const payload = { ...BASE_VALID_PAYLOAD };
+  delete (payload as Record<string, unknown>).companyConfirmed;
+
+  const res = validateAssistantLeadPayload(payload);
+  assert.equal(res.ok, false);
+  assert.match(
+    res.errors.companyConfirmed ?? "",
+    /COMPANY_NOT_CONFIRMED/
+  );
+  assert.equal(res.sanitizedData, undefined);
+});
+
+test("FIX-14 C: companyConfirmed === false rechaza el lead con COMPANY_NOT_CONFIRMED", () => {
+  const res = validateAssistantLeadPayload({
+    ...BASE_VALID_PAYLOAD,
+    companyConfirmed: false,
+  });
+  assert.equal(res.ok, false);
+  assert.match(
+    res.errors.companyConfirmed ?? "",
+    /COMPANY_NOT_CONFIRMED/
+  );
+});
+
+test("FIX-14 D: companyConfirmed === 'true' (string) rechaza el lead con COMPANY_NOT_CONFIRMED (fail-closed)", () => {
+  const res = validateAssistantLeadPayload({
+    ...BASE_VALID_PAYLOAD,
+    companyConfirmed: "true",
+  });
+  assert.equal(res.ok, false);
+  assert.match(
+    res.errors.companyConfirmed ?? "",
+    /COMPANY_NOT_CONFIRMED/
+  );
+});
+
+test("FIX-14 E: companyConfirmed === 1 (number) rechaza el lead con COMPANY_NOT_CONFIRMED (fail-closed)", () => {
+  const res = validateAssistantLeadPayload({
+    ...BASE_VALID_PAYLOAD,
+    companyConfirmed: 1,
+  });
+  assert.equal(res.ok, false);
+  assert.match(
+    res.errors.companyConfirmed ?? "",
+    /COMPANY_NOT_CONFIRMED/
+  );
+});
+
+test("FIX-14 F: consentConfirmed === true no sustituye la ausencia de companyConfirmed", () => {
+  const payload = {
+    ...BASE_VALID_PAYLOAD,
+    consentConfirmed: true,
+  };
+  delete (payload as Record<string, unknown>).companyConfirmed;
+
+  const res = validateAssistantLeadPayload(payload);
+  assert.equal(res.ok, false);
+  assert.match(
+    res.errors.companyConfirmed ?? "",
+    /COMPANY_NOT_CONFIRMED/
+  );
+});
+
+test("FIX-14 G: whatsappConsentConfirmed === true no sustituye la ausencia de companyConfirmed", () => {
+  const payload = {
+    ...BASE_VALID_PAYLOAD,
+    whatsappConsentConfirmed: true,
+  };
+  delete (payload as Record<string, unknown>).companyConfirmed;
+
+  const res = validateAssistantLeadPayload(payload);
+  assert.equal(res.ok, false);
+  assert.match(
+    res.errors.companyConfirmed ?? "",
+    /COMPANY_NOT_CONFIRMED/
+  );
+});
+
+test("FIX-14 H: Regresión integral FIX-14 — Interés normalizado + WhatsApp con consentimiento + Empresa confirmada", () => {
+  const res = validateAssistantLeadPayload({
+    ...BASE_VALID_PAYLOAD,
+    interest: "automatización e integración de sistemas",
+    company: "Mewakuá Integraciones",
+    companyConfirmed: true,
+    phone: "+52 55 1234 5678",
+    whatsapp: "+52 55 1234 5678",
+    consentConfirmed: true,
+    whatsappConsentConfirmed: true,
+  });
+
+  assert.equal(res.ok, true);
+  assert.equal(res.sanitizedData?.interest, "Tecnología y automatización");
+  assert.equal(res.sanitizedData?.company, "Mewakuá Integraciones");
+  assert.equal(res.sanitizedData?.phone, "+52 55 1234 5678");
+  assert.equal(res.sanitizedData?.mobilePhone, "+52 55 1234 5678");
+  assert.equal(res.warning, undefined);
+
+  const client = new HubSpotClient();
+  const { properties } = client.buildProperties(res.sanitizedData!);
+  assert.equal(properties.alineva_interes, "Tecnología y automatización");
+  assert.equal(properties.company, "Mewakuá Integraciones");
+  assert.equal(properties.phone, "+52 55 1234 5678");
+  assert.equal(properties.hs_whatsapp_phone_number, "+52 55 1234 5678");
 });

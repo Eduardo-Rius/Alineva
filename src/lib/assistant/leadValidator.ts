@@ -24,6 +24,7 @@ export interface ElevenLabsLeadPayload {
   needSummary?: unknown;
   consentConfirmed?: unknown;
   whatsappConsentConfirmed?: unknown;
+  companyConfirmed?: unknown;
   isTextOnly?: unknown;
 }
 
@@ -41,6 +42,7 @@ export interface AssistantLeadValidationResult {
   sanitizedData?: SanitizedLeadData;
   sourceChannel?: AssistantSourceChannel;
   isTextOnly?: boolean;
+  companyConfirmed?: boolean;
 }
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -234,13 +236,20 @@ export function validateAssistantLeadPayload(
     errors.needSummary = "El resumen de necesidad no puede exceder 2000 caracteres.";
   }
 
-  // 2. Consentimiento expreso obligatorio (estrictamente boolean true)
+  // 2. Confirmación obligatoria y explícita del nombre de la empresa (SR-ALINEVA-DEVELOP-QA-COMPANY-CONFIRMATION-FIX-14)
+  // Fail-closed estricto: debe ser exactamente boolean true tras haber repetido y confirmado el nombre.
+  if (raw.companyConfirmed !== true) {
+    errors.companyConfirmed =
+      "COMPANY_NOT_CONFIRMED: Se requiere confirmación expresa del nombre de la empresa por parte del usuario (companyConfirmed: true).";
+  }
+
+  // 3. Consentimiento expreso obligatorio (estrictamente boolean true)
   if (raw.consentConfirmed !== true) {
     errors.consentConfirmed =
       "Se requiere confirmación expresa del usuario (consentConfirmed: true).";
   }
 
-  // 3. Indicador de modalidad obligatorio (estrictamente boolean)
+  // 4. Indicador de modalidad obligatorio (estrictamente boolean)
   if (typeof raw.isTextOnly !== "boolean") {
     errors.isTextOnly =
       "El parámetro isTextOnly es obligatorio y debe ser un valor booleano.";
@@ -357,6 +366,7 @@ export function validateAssistantLeadPayload(
     warning,
     warningReason,
     isTextOnly,
+    companyConfirmed: true,
     sourceChannel,
     sanitizedData: {
       firstName: firstName.slice(0, 120),
