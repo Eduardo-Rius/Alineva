@@ -23,6 +23,7 @@ export interface ElevenLabsLeadPayload {
   interest?: unknown;
   needSummary?: unknown;
   consentConfirmed?: unknown;
+  whatsappConsentConfirmed?: unknown;
   isTextOnly?: unknown;
 }
 
@@ -44,13 +45,38 @@ export interface AssistantLeadValidationResult {
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+function stripAccents(str: string): string {
+  return str.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+}
+
+function isValidCompletePhoneNumber(phoneStr: string): boolean {
+  if (/[*xX?#_]/.test(phoneStr)) return false;
+  if (phoneStr.includes("@")) return false;
+  if (/(?:https?:\/\/|www\.|\.[a-z]{2,})/i.test(phoneStr)) return false;
+  const digits = phoneStr.replace(/\D/g, "");
+  return digits.length >= 7 && digits.length <= 15;
+}
+
+function normalizePhoneNumber(phoneStr: string): string {
+  const digits = phoneStr.replace(/\D/g, "");
+  if (digits.length === 12 && digits.startsWith("52")) {
+    return digits.slice(2);
+  }
+  return digits;
+}
+
 /**
- * Política temporal fail-closed para WhatsApp (SR-ALINEVA-WHATSAPP-CONSENT-GUARD-02-B).
- * Mientras no exista una fuente autoritativa independiente del LLM para auditar
- * los turnos role="user", ningún WhatsApp nuevo se persiste en CRM.
- * Se preserva estrictamente el teléfono tradicional y correo electrónico.
+ * Política de consentimiento específico para WhatsApp (SR-ALINEVA-DEVELOP-QA-HUBSPOT-MAPPING-FIX-12).
+ * Únicamente autoriza persistir WhatsApp cuando existe consentimiento específico expreso y verificado.
+ * Si no se acredita consentimiento específico, opera en modo fail-closed.
  */
-export function canPersistWhatsApp(): WhatsAppGuardDecision {
+export function canPersistWhatsApp(hasSpecificConsent?: boolean): WhatsAppGuardDecision {
+  if (hasSpecificConsent === true) {
+    return {
+      allowWhatsApp: true,
+      reason: "SPECIFIC_CONSENT_VERIFIED",
+    };
+  }
   return {
     allowWhatsApp: false,
     reason: "AUTHORITATIVE_TRANSCRIPT_UNAVAILABLE",
@@ -68,16 +94,65 @@ export function resolveAssistantSourceChannel(
 }
 
 /**
- * Normaliza el área de interés contra el catálogo oficial de Alineva.
- * Si no hay coincidencia exacta (insensible a mayúsculas/acentos básicos), devuelve null
- * para que el llamador conserve la referencia en el mensaje y use una categoría segura del catálogo.
+ * Normaliza el área de interés contra el catálogo oficial de Alineva o equivalencias
+ * deterministas inequívocas para "Tecnología y automatización".
+ * Protocolo: SR-ALINEVA-DEVELOP-QA-HUBSPOT-MAPPING-FIX-12-B
  */
 export function matchAuthorizedInterest(raw: string): AuthorizedInterest | null {
-  const normalized = raw.trim().toLowerCase();
-  const match = AUTHORIZED_INTERESTS.find(
-    (item) => item.toLowerCase() === normalized
+  const normalized = stripAccents(raw.trim().toLowerCase());
+  if (!normalized) return null;
+
+  // 1. Coincidencia exacta con el catálogo (insensible a mayúsculas y acentos)
+  const exactMatch = AUTHORIZED_INTERESTS.find(
+    (item) => stripAccents(item.toLowerCase()) === normalized
   );
-  return match ?? null;
+  if (exactMatch) {
+    return exactMatch;
+  }
+
+  // 2. Guardia contextual de negación: descartar frases donde se niegue el concepto tecnológico
+  // (ej. "No necesito automatización", "Sin integración de sistemas", "No me interesa automatizar")
+  // Salvo cuando se utilice la construcción aditiva afirmativa: "no solo [concepto], también/sino..."
+  const TECH_TARGET_PATTERN =
+    "(?:automatizacion(?:es)?|automatizar|integracion(?:es)?\\s+de\\s+sistemas|integracion(?:es)?\\s+(?:de\\s+)?crm|microservicios|sistemas\\s+empresariales|apis?)";
+
+  const isAdditiveConstruction = /\bno\s+(?:solo|solamente)\b/i.test(normalized);
+
+  if (!isAdditiveConstruction) {
+    const DIRECT_NEGATION_REGEX = new RegExp(
+      "(?:\\bsin\\s+(?:(?:la|el|los|las)\\s+)?|(?:\\bno\\s+(?:(?:me|nos|se)\\s+)?(?:necesito|necesitamos|quiero|queremos|busco|buscamos|requiero|requerimos|interesa|interesan|deseo|deseamos)\\s+(?:(?:la|el|los|las|de)\\s+)?)|\\bno\\s+(?:(?:la|el|los|las)\\s+)?)" +
+        TECH_TARGET_PATTERN +
+        "\\b",
+      "i"
+    );
+
+    if (DIRECT_NEGATION_REGEX.test(normalized)) {
+      return null;
+    }
+  }
+
+  // 3. Equivalencias deterministas e inequívocas para "Tecnología y automatización"
+  // Conceptos: automatización, integración de sistemas, integración de CRM, APIs,
+  // microservicios, automatización de procesos, sistemas empresariales.
+  const TECH_AUTO_KEYWORDS = [
+    "automatizacion",
+    "integracion de sistemas",
+    "integracion de crm",
+    "integracion crm",
+    "automatizacion de procesos",
+    "sistemas empresariales",
+    "microservicios",
+  ];
+
+  const matchesTechAuto =
+    TECH_AUTO_KEYWORDS.some((term) => normalized.includes(term)) ||
+    /\bapis?\b/.test(normalized);
+
+  if (matchesTechAuto) {
+    return "Tecnología y automatización";
+  }
+
+  return null;
 }
 
 function validatePhoneValue(
@@ -193,10 +268,13 @@ export function validateAssistantLeadPayload(
     errors.phone = phoneCheck.error;
   }
 
-  // 5. Política temporal fail-closed para WhatsApp (SR-ALINEVA-WHATSAPP-CONSENT-GUARD-02-B)
-  // Cualquier WhatsApp entrante se ignora sin invalidar el lead; se emite warning sanitizado.
+  // 5. Política de consentimiento específico para WhatsApp (SR-ALINEVA-DEVELOP-QA-HUBSPOT-MAPPING-FIX-12)
+  // Persistir la propiedad de WhatsApp únicamente cuando:
+  // phone válido AND whatsapp válido AND normalize(phone) === normalize(whatsapp)
+  // AND consentConfirmed === true AND whatsappConsentConfirmed === true
   let warning: string | undefined = undefined;
   let warningReason: string | undefined = undefined;
+  let persistedMobilePhone: string | undefined = undefined;
 
   const rawWhatsappStr =
     raw.whatsapp !== undefined && raw.whatsapp !== null
@@ -204,9 +282,33 @@ export function validateAssistantLeadPayload(
       : "";
 
   if (rawWhatsappStr !== "") {
-    const decision = canPersistWhatsApp();
-    warning = "WHATSAPP_CONSENT_NOT_VERIFIED";
-    warningReason = decision.reason;
+    const isSpecificWhatsAppConsent = raw.whatsappConsentConfirmed === true;
+    const isGeneralConsent = raw.consentConfirmed === true;
+    const isPhoneValid = Boolean(
+      phoneCheck.value && isValidCompletePhoneNumber(phoneCheck.value)
+    );
+    const isWhatsAppValid = isValidCompletePhoneNumber(rawWhatsappStr);
+    const numbersMatch = Boolean(
+      isPhoneValid &&
+      isWhatsAppValid &&
+      normalizePhoneNumber(phoneCheck.value!) === normalizePhoneNumber(rawWhatsappStr)
+    );
+
+    if (
+      isPhoneValid &&
+      isWhatsAppValid &&
+      numbersMatch &&
+      isGeneralConsent &&
+      isSpecificWhatsAppConsent
+    ) {
+      persistedMobilePhone = phoneCheck.value;
+      canPersistWhatsApp(true);
+    } else {
+      const decision = canPersistWhatsApp(false);
+      warning = "WHATSAPP_CONSENT_NOT_VERIFIED";
+      warningReason = decision.reason;
+      persistedMobilePhone = undefined;
+    }
   }
 
   // 6. Validación de canales de contacto autorizados verificables
@@ -238,9 +340,12 @@ export function validateAssistantLeadPayload(
   const canonicalInterest =
     matchedInterest ?? "No estoy seguro / Quiero platicarlo";
 
+  const isExactCatalogOption = AUTHORIZED_INTERESTS.some(
+    (item) => item.toLowerCase() === rawInterest.trim().toLowerCase()
+  );
   const interactionHeader = `[Interacción: ${sourceChannel}]`;
   const interestNote =
-    matchedInterest === null ? `\n[Interés expresado: ${rawInterest}]` : "";
+    !isExactCatalogOption ? `\n[Interés expresado: ${rawInterest}]` : "";
   const formattedMessage = `${interactionHeader}${interestNote}\n${needSummary}`.slice(
     0,
     2500
@@ -259,7 +364,7 @@ export function validateAssistantLeadPayload(
       company: company.slice(0, 120),
       email: effectiveEmail.slice(0, 120),
       phone: phoneCheck.value,
-      mobilePhone: undefined,
+      mobilePhone: persistedMobilePhone,
       interest: canonicalInterest,
       message: formattedMessage,
       privacyConsent: true,

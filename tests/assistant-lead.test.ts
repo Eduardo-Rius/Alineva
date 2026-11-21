@@ -561,3 +561,371 @@ test("Regresión formulario web: validateContactPayload permanece intacto y emit
   const { properties } = client.buildProperties(res.sanitizedData!);
   assert.equal(properties.alineva_canal_origen, "Formulario web");
 });
+
+// ==============================================================================
+// 4. PROTOCOLO SR-ALINEVA-DEVELOP-QA-HUBSPOT-MAPPING-FIX-12
+// ==============================================================================
+
+test("FIX-12 01: 'automatización e integración de sistemas' mapea deterministamente a 'Tecnología y automatización'", () => {
+  const res = validateAssistantLeadPayload({
+    ...BASE_VALID_PAYLOAD,
+    interest: "automatización e integración de sistemas",
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.sanitizedData?.interest, "Tecnología y automatización");
+});
+
+test("FIX-12 02: 'integración de CRM' mapea deterministamente a 'Tecnología y automatización'", () => {
+  const res = validateAssistantLeadPayload({
+    ...BASE_VALID_PAYLOAD,
+    interest: "integración de CRM",
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.sanitizedData?.interest, "Tecnología y automatización");
+});
+
+test("FIX-12 03: Texto de interés desconocido aplica fallback a 'No estoy seguro / Quiero platicarlo'", () => {
+  const res = validateAssistantLeadPayload({
+    ...BASE_VALID_PAYLOAD,
+    interest: "Fabricación de calzado artesanal",
+  });
+  assert.equal(res.ok, true);
+  assert.equal(
+    res.sanitizedData?.interest,
+    "No estoy seguro / Quiero platicarlo"
+  );
+});
+
+test("FIX-12 04: Se preserva el interés original en el mensaje cuando no es opción idéntica del catálogo", () => {
+  const res = validateAssistantLeadPayload({
+    ...BASE_VALID_PAYLOAD,
+    interest: "automatización e integración de sistemas",
+    needSummary: "Deseamos conectar el CRM con inventarios.",
+  });
+  assert.equal(res.ok, true);
+  assert.match(
+    res.sanitizedData?.message ?? "",
+    /\[Interés expresado: automatización e integración de sistemas\]/
+  );
+  assert.match(
+    res.sanitizedData?.message ?? "",
+    /Deseamos conectar el CRM con inventarios\./
+  );
+});
+
+test("FIX-12 05: WhatsApp con ambos consentimientos y números iguales persiste en mobilePhone y HubSpot properties", () => {
+  const res = validateAssistantLeadPayload({
+    ...BASE_VALID_PAYLOAD,
+    phone: "+52 55 1111 2222",
+    whatsapp: "+52 55 1111 2222",
+    consentConfirmed: true,
+    whatsappConsentConfirmed: true,
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.sanitizedData?.phone, "+52 55 1111 2222");
+  assert.equal(res.sanitizedData?.mobilePhone, "+52 55 1111 2222");
+  assert.equal(res.warning, undefined);
+
+  const client = new HubSpotClient();
+  const { properties } = client.buildProperties(res.sanitizedData!);
+  assert.equal(properties.phone, "+52 55 1111 2222");
+  assert.equal(properties.hs_whatsapp_phone_number, "+52 55 1111 2222");
+});
+
+test("FIX-12 06: Solo consentimiento general sin whatsappConsentConfirmed omite WhatsApp", () => {
+  const res = validateAssistantLeadPayload({
+    ...BASE_VALID_PAYLOAD,
+    phone: "+52 55 1111 2222",
+    whatsapp: "+52 55 1111 2222",
+    consentConfirmed: true,
+    whatsappConsentConfirmed: undefined,
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.sanitizedData?.phone, "+52 55 1111 2222");
+  assert.equal(res.sanitizedData?.mobilePhone, undefined);
+  assert.equal(res.warning, "WHATSAPP_CONSENT_NOT_VERIFIED");
+
+  const client = new HubSpotClient();
+  const { properties } = client.buildProperties(res.sanitizedData!);
+  assert.equal("hs_whatsapp_phone_number" in properties, false);
+});
+
+test("FIX-12 07: whatsappConsentConfirmed explícitamente false omite WhatsApp", () => {
+  const res = validateAssistantLeadPayload({
+    ...BASE_VALID_PAYLOAD,
+    phone: "+52 55 1111 2222",
+    whatsapp: "+52 55 1111 2222",
+    consentConfirmed: true,
+    whatsappConsentConfirmed: false,
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.sanitizedData?.phone, "+52 55 1111 2222");
+  assert.equal(res.sanitizedData?.mobilePhone, undefined);
+  assert.equal(res.warning, "WHATSAPP_CONSENT_NOT_VERIFIED");
+});
+
+test("FIX-12 08: phone y whatsapp diferentes no persiste WhatsApp", () => {
+  const res = validateAssistantLeadPayload({
+    ...BASE_VALID_PAYLOAD,
+    phone: "+52 55 1111 2222",
+    whatsapp: "+52 55 9999 8888",
+    consentConfirmed: true,
+    whatsappConsentConfirmed: true,
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.sanitizedData?.phone, "+52 55 1111 2222");
+  assert.equal(res.sanitizedData?.mobilePhone, undefined);
+  assert.equal(res.warning, "WHATSAPP_CONSENT_NOT_VERIFIED");
+
+  const client = new HubSpotClient();
+  const { properties } = client.buildProperties(res.sanitizedData!);
+  assert.equal("hs_whatsapp_phone_number" in properties, false);
+});
+
+test("FIX-12 09: Número parcial o enmascarado no persiste WhatsApp y rechaza lead si no hay email", () => {
+  // Con email, lead persiste pero WhatsApp se omite por número enmascarado
+  const resWithEmail = validateAssistantLeadPayload({
+    ...BASE_VALID_PAYLOAD,
+    email: "cliente@empresa.com",
+    phone: "55****2222",
+    whatsapp: "55****2222",
+    consentConfirmed: true,
+    whatsappConsentConfirmed: true,
+  });
+  assert.equal(resWithEmail.ok, true);
+  assert.equal(resWithEmail.sanitizedData?.mobilePhone, undefined);
+  assert.equal(resWithEmail.warning, "WHATSAPP_CONSENT_NOT_VERIFIED");
+
+  // Sin email y con teléfono parcial (<7 dígitos), rechazo seguro
+  const resPartial = validateAssistantLeadPayload({
+    ...BASE_VALID_PAYLOAD,
+    email: undefined,
+    phone: "12345",
+    whatsapp: "12345",
+    consentConfirmed: true,
+    whatsappConsentConfirmed: true,
+  });
+  assert.equal(resPartial.ok, false);
+  assert.ok(resPartial.errors.contactChannel);
+});
+
+test("FIX-12 10: Chat de texto y voz conservan su identificación correcta con consentimiento WhatsApp", () => {
+  const resVoz = validateAssistantLeadPayload({
+    ...BASE_VALID_PAYLOAD,
+    phone: "+52 55 1111 2222",
+    whatsapp: "+52 55 1111 2222",
+    consentConfirmed: true,
+    whatsappConsentConfirmed: true,
+    isTextOnly: false,
+  });
+  assert.equal(resVoz.ok, true);
+  assert.equal(resVoz.sourceChannel, "Chat voz ElevenLabs");
+  assert.equal(resVoz.sanitizedData?.sourceChannel, "Chat voz ElevenLabs");
+  assert.match(resVoz.sanitizedData?.message ?? "", /^\[Interacción: Chat voz ElevenLabs\]/);
+
+  const resTexto = validateAssistantLeadPayload({
+    ...BASE_VALID_PAYLOAD,
+    phone: "+52 55 1111 2222",
+    whatsapp: "+52 55 1111 2222",
+    consentConfirmed: true,
+    whatsappConsentConfirmed: true,
+    isTextOnly: true,
+  });
+  assert.equal(resTexto.ok, true);
+  assert.equal(resTexto.sourceChannel, "Chat texto ElevenLabs");
+  assert.equal(resTexto.sanitizedData?.sourceChannel, "Chat texto ElevenLabs");
+  assert.match(resTexto.sanitizedData?.message ?? "", /^\[Interacción: Chat texto ElevenLabs\]/);
+});
+
+test("FIX-12 11: Upsert con WhatsApp acreditado persiste hs_whatsapp_phone_number en creación y actualización", async () => {
+  const prevToken = process.env.HUBSPOT_ACCESS_TOKEN;
+  process.env.HUBSPOT_ACCESS_TOKEN = "test-token-mock";
+
+  let createdBody: Record<string, unknown> | null = null;
+  const mockFetch: typeof fetch = async (input, init) => {
+    const url = String(input);
+    const method = init?.method || "GET";
+
+    if (url.includes("/contacts/search")) {
+      return new Response(JSON.stringify({ total: 0, results: [] }), { status: 200 });
+    }
+    if (method === "POST" && url.endsWith("/contacts")) {
+      createdBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return new Response(JSON.stringify({ id: "98765" }), { status: 201 });
+    }
+    return new Response("Not Found", { status: 404 });
+  };
+
+  try {
+    const validated = validateAssistantLeadPayload({
+      ...BASE_VALID_PAYLOAD,
+      phone: "+52 55 1111 2222",
+      whatsapp: "+52 55 1111 2222",
+      consentConfirmed: true,
+      whatsappConsentConfirmed: true,
+      isTextOnly: false,
+    });
+    assert.equal(validated.ok, true);
+    assert.equal(validated.sanitizedData?.mobilePhone, "+52 55 1111 2222");
+
+    const client = new HubSpotClient(mockFetch);
+    const res = await client.upsertLead(validated.sanitizedData!);
+
+    assert.equal(res.ok, true);
+    assert.equal(res.action, "created");
+    assert.ok(createdBody);
+    const props = (createdBody as { properties: Record<string, string> }).properties;
+    assert.equal(props.phone, "+52 55 1111 2222");
+    assert.equal(props.hs_whatsapp_phone_number, "+52 55 1111 2222");
+    assert.equal("mobilephone" in props, false);
+    assert.equal("hs_whatsapp_bsuid" in props, false);
+  } finally {
+    if (prevToken === undefined) delete process.env.HUBSPOT_ACCESS_TOKEN;
+    else process.env.HUBSPOT_ACCESS_TOKEN = prevToken;
+  }
+});
+
+test("FIX-12 12: Correo sintético generado no envía evidencia ni consentimiento de email marketing", () => {
+  const res = validateAssistantLeadPayload({
+    ...BASE_VALID_PAYLOAD,
+    email: undefined,
+    phone: "+52 55 1111 2222",
+    whatsapp: "+52 55 1111 2222",
+    consentConfirmed: true,
+    whatsappConsentConfirmed: true,
+  });
+  assert.equal(res.ok, true);
+  assert.match(
+    res.sanitizedData?.email ?? "",
+    /^contacto-525511112222@contacto\.alineva\.com\.mx$/
+  );
+
+  const client = new HubSpotClient();
+  const { properties } = client.buildProperties(res.sanitizedData!);
+  assert.equal("email_consent" in properties, false);
+  assert.equal("hs_email_optout" in properties, false);
+  assert.equal("marketing_consent" in properties, false);
+  assert.equal(properties.alineva_canal_origen, "Chat voz ElevenLabs");
+});
+
+// ==============================================================================
+// 5. PROTOCOLO SR-ALINEVA-DEVELOP-QA-HUBSPOT-MAPPING-FIX-12-B
+// ==============================================================================
+
+test("FIX-12-B 01: Negación explícita 'No necesito automatización' aplica fallback a 'No estoy seguro / Quiero platicarlo'", () => {
+  const res = validateAssistantLeadPayload({
+    ...BASE_VALID_PAYLOAD,
+    interest: "No necesito automatización",
+  });
+  assert.equal(res.ok, true);
+  assert.equal(
+    res.sanitizedData?.interest,
+    "No estoy seguro / Quiero platicarlo"
+  );
+  assert.match(
+    res.sanitizedData?.message ?? "",
+    /\[Interés expresado: No necesito automatización\]/
+  );
+});
+
+test("FIX-12-B 02: Negación explícita 'No me interesa automatizar' aplica fallback", () => {
+  const res = validateAssistantLeadPayload({
+    ...BASE_VALID_PAYLOAD,
+    interest: "No me interesa automatizar",
+  });
+  assert.equal(res.ok, true);
+  assert.equal(
+    res.sanitizedData?.interest,
+    "No estoy seguro / Quiero platicarlo"
+  );
+});
+
+test("FIX-12-B 03: Negación explícita 'No busco integración de sistemas' aplica fallback", () => {
+  const res = validateAssistantLeadPayload({
+    ...BASE_VALID_PAYLOAD,
+    interest: "No busco integración de sistemas",
+  });
+  assert.equal(res.ok, true);
+  assert.equal(
+    res.sanitizedData?.interest,
+    "No estoy seguro / Quiero platicarlo"
+  );
+});
+
+test("FIX-12-B 04: Negación preposicional 'Sin automatización' aplica fallback", () => {
+  const res = validateAssistantLeadPayload({
+    ...BASE_VALID_PAYLOAD,
+    interest: "Sin automatización",
+  });
+  assert.equal(res.ok, true);
+  assert.equal(
+    res.sanitizedData?.interest,
+    "No estoy seguro / Quiero platicarlo"
+  );
+});
+
+test("FIX-12-B 05: Frase con negación en otra idea 'No sé por dónde empezar, necesito automatización' clasifica afirmativamente", () => {
+  const res = validateAssistantLeadPayload({
+    ...BASE_VALID_PAYLOAD,
+    interest: "No sé por dónde empezar, necesito automatización",
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.sanitizedData?.interest, "Tecnología y automatización");
+});
+
+test("FIX-12-B 06: Preposición 'sin' aplicada a otro término 'Quiero automatización para trabajar sin procesos manuales' clasifica afirmativamente", () => {
+  const res = validateAssistantLeadPayload({
+    ...BASE_VALID_PAYLOAD,
+    interest: "Quiero automatización para trabajar sin procesos manuales",
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.sanitizedData?.interest, "Tecnología y automatización");
+});
+
+test("FIX-12-B 07: Construcción aditiva 'No solo automatización, también integración de CRM' clasifica afirmativamente", () => {
+  const res = validateAssistantLeadPayload({
+    ...BASE_VALID_PAYLOAD,
+    interest: "No solo automatización, también integración de CRM",
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.sanitizedData?.interest, "Tecnología y automatización");
+});
+
+test("FIX-12-B 08: Negación ajena 'No tenemos un CRM y buscamos automatización' clasifica afirmativamente", () => {
+  const res = validateAssistantLeadPayload({
+    ...BASE_VALID_PAYLOAD,
+    interest: "No tenemos un CRM y buscamos automatización",
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.sanitizedData?.interest, "Tecnología y automatización");
+});
+
+test("FIX-12-B 09: Palabra que contiene 'api' como subcadena 'Terapia ocupacional para el personal' no activa APIs y aplica fallback", () => {
+  const res = validateAssistantLeadPayload({
+    ...BASE_VALID_PAYLOAD,
+    interest: "Terapia ocupacional para el personal",
+  });
+  assert.equal(res.ok, true);
+  assert.equal(
+    res.sanitizedData?.interest,
+    "No estoy seguro / Quiero platicarlo"
+  );
+});
+
+test("FIX-12-B 10: Consentimiento específico con string 'true' no es booleano estricto y omite WhatsApp", () => {
+  const res = validateAssistantLeadPayload({
+    ...BASE_VALID_PAYLOAD,
+    phone: "+52 55 1111 2222",
+    whatsapp: "+52 55 1111 2222",
+    consentConfirmed: true,
+    whatsappConsentConfirmed: "true", // Tipo string, no boolean
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.sanitizedData?.phone, "+52 55 1111 2222");
+  assert.equal(res.sanitizedData?.mobilePhone, undefined);
+  assert.equal(res.warning, "WHATSAPP_CONSENT_NOT_VERIFIED");
+
+  const client = new HubSpotClient();
+  const { properties } = client.buildProperties(res.sanitizedData!);
+  assert.equal("hs_whatsapp_phone_number" in properties, false);
+});
