@@ -5,6 +5,12 @@
   padding-bottom: 2.5rem;
 }
 
+@media (max-width: 1023px) {
+  .footer {
+    padding-bottom: calc(6.25rem + env(safe-area-inset-bottom, 0px));
+  }
+}
+
 .footerContainer {
   display: flex;
   flex-direction: column;
@@ -129,9 +135,33 @@
   gap: 1rem;
 }
 
+@media (max-width: 639px) {
+  .bottomSection {
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 0.75rem;
+  }
+}
+
 .copyright {
   font-size: 0.8125rem;
   color: rgba(255, 255, 255, 0.6);
+}
+
+.bottomRight {
+  display: flex;
+  align-items: center;
+  gap: 1.5rem;
+  flex-wrap: wrap;
+}
+
+@media (max-width: 639px) {
+  .bottomRight {
+    flex-direction: column;
+    align-items: center;
+    gap: 0.5rem;
+  }
 }
 
 .legalLink {
@@ -152,5 +182,37 @@
 .legalLink:focus-visible {
   outline: 2px solid var(--color-accent-on-dark);
   outline-offset: 3px;
+  border-radius: var(--radius-xs);
+}
+
+.signature {
+  font-size: 0.75rem;
+  font-weight: 400;
+  color: rgba(255, 255, 255, 0.55);
+  letter-spacing: 0.01em;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.signaturePrefix {
+  color: inherit;
+}
+
+.signatureLink {
+  color: rgba(255, 255, 255, 0.7);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  transition: color var(--transition-fast);
+  padding: 2px 0;
+}
+
+.signatureLink:hover {
+  color: var(--color-white);
+}
+
+.signatureLink:focus-visible {
+  outline: 2px solid var(--color-accent-on-dark);
+  outline-offset: 2px;
   border-radius: var(--radius-xs);
 }

@@ -106,15 +106,28 @@ export default function Footer() {
           <p className={styles.copyright}>
             &copy; 2026 Alineva. Todos los derechos reservados.
           </p>
-          <a
-            href="/legal/aviso-de-privacidad-alineva.pdf"
-            target="_blank"
-            rel="noopener noreferrer"
-            className={styles.legalLink}
-            aria-label="Abrir Aviso de Privacidad Integral de Alineva en una nueva pestaña"
-          >
-            Aviso de Privacidad
-          </a>
+          <div className={styles.bottomRight}>
+            <a
+              href="/legal/aviso-de-privacidad-alineva.pdf"
+              target="_blank"
+              rel="noopener noreferrer"
+              className={styles.legalLink}
+              aria-label="Abrir Aviso de Privacidad Integral de Alineva en una nueva pestaña"
+            >
+              Aviso de Privacidad
+            </a>
+            <span className={styles.signature}>
+              <span className={styles.signaturePrefix}>Powered by</span>
+              <a
+                href="https://rius-ai.com/"
+                target="_blank"
+                rel="noopener noreferrer"
+                className={styles.signatureLink}
+              >
+                Rius AI
+              </a>
+            </span>
+          </div>
         </div>
       </div>
     </footer>
